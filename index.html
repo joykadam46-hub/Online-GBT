@@ -1,0 +1,241 @@
+
+new Date().toLocaleTimeString();
+  }
+
+  if (text === "date" || text.includes("today's date") || text.includes("todays date")) {
+    return "Today's date is " + new Date().toLocaleDateString();
+  }
+
+  if (text.startsWith("remember ")) {
+    const value = input.slice(9).trim();
+    return addMemory(value) ? "Saved to memory: " + value : "Write something to remember.";
+  }
+
+  if (text.startsWith("save memory ")) {
+    const value = input.slice(12).trim();
+    return addMemory(value) ? "Memory saved." : "Write something first.";
+  }
+
+  if (text.startsWith("note ")) {
+    const value = input.slice(5).trim();
+    if (!value) return "Please enter some note text.";
+    db.notes.unshift({id:makeId(),title:"Quick Note",text:value,time:Date.now()});
+    saveDB();
+    renderNotes();
+    return "Your note has been saved.";
+  }
+
+  if (text.startsWith("task ")) {
+    const value = input.slice(5).trim();
+    if (!value) return "Please enter a task.";
+    db.tasks.unshift({id:makeId(),text:value,done:false,time:Date.now()});
+    saveDB();
+    renderTasks();
+    return "Task added: " + value;
+  }
+
+  if (text.startsWith("calculate ") || text.startsWith("calc ")) {
+    const expression = input.replace(/^calculate\s+/i, "").replace(/^calc\s+/i, "");
+    try {
+      return "Result: " + calculate(expression);
+    } catch {
+      return "Invalid calculation. Example: calculate (25 + 5) * 4";
+    }
+  }
+
+  if (text.startsWith("search ")) {
+    const query = input.slice(7).trim();
+    if (!query) return "Enter a keyword to search.";
+    const results = searchLocal(query);
+    return results.length
+      ? "Found:\n\n" + results.join("\n\n")
+      : "No saved information matched.";
+  }
+
+  if (text === "show memories") {
+    return db.memories.length
+      ? db.memories.map((m,i) => (i+1) + ". " + m.text).join("\n")
+      : "No memories saved.";
+  }
+
+  if (text === "show notes") {
+    return db.notes.length
+      ? db.notes.map((n,i) => (i+1) + ". " + n.title + ": " + n.text).join("\n")
+      : "No notes saved.";
+  }
+
+  if (text === "show tasks") {
+    return db.tasks.length
+      ? db.tasks.map((t,i) => (i+1) + ". " + (t.done ? "[Done] " : "[Pending] ") + t.text).join("\n")
+      : "No tasks saved.";
+  }
+
+  if (text === "call" || text === "open dialer") {
+    window.location.href = "tel:";
+    return "Opening phone dialer. Confirm calls on your device.";
+  }
+
+  if (text === "sms" || text === "open messages") {
+    window.location.href = "sms:";
+    return "Opening messages app. Review and send messages yourself.";
+  }
+
+  if (text.includes("your name")) return "My name is OFFLINE GBT.";
+  if (text.includes("thank")) return "You're welcome.";
+
+  return "I don't know that answer yet. Type 'help' to see my commands.";
+}
+
+/* VOICE OUTPUT */
+function speak(message) {
+  if (!db.settings.voice || !("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(message);
+  utterance.rate = 1;
+  utterance.pitch = 1;
+  window.speechSynthesis.speak(utterance);
+}
+
+document.getElementById("speakToggle").addEventListener("click", () => {
+  db.settings.voice = !db.settings.voice;
+  saveDB();
+  updateVoiceButton();
+  if (!db.settings.voice && "speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+});
+
+function updateVoiceButton() {
+  document.getElementById("speakToggle").textContent =
+    db.settings.voice ? "🔊 Voice: ON" : "🔇 Voice: OFF";
+}
+
+/* VOICE INPUT */
+document.getElementById("micBtn").addEventListener("click", () => {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) {
+    alert("Voice input is not supported in this browser.");
+    return;
+  }
+
+  const recognition = new Recognition();
+  recognition.lang = "en-IN";
+  recognition.interimResults = false;
+
+  const mic = document.getElementById("micBtn");
+  mic.textContent = "Listening...";
+
+  recognition.onresult = event => {
+    document.getElementById("chatInput").value =
+      event.results[0][0].transcript;
+    sendChat();
+  };
+
+  recognition.onerror = event => alert("Voice error: " + event.error);
+  recognition.onend = () => mic.textContent = "🎙 Voice";
+
+  try {
+    recognition.start();
+  } catch {
+    mic.textContent = "🎙 Voice";
+    alert("Could not start microphone.");
+  }
+});
+
+/* EXPORT BACKUP */
+document.getElementById("exportData").addEventListener("click", () => {
+  const backup = {
+    app:"OFFLINE GBT",
+    version:4,
+    exportedAt:new Date().toISOString(),
+    data:db
+  };
+
+  const blob = new Blob([JSON.stringify(backup,null,2)], {
+    type:"application/json"
+  });
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "offline-gbt-backup.json";
+  link.click();
+  URL.revokeObjectURL(url);
+});
+
+/* IMPORT BACKUP */
+document.getElementById("importButton").addEventListener("click", () => {
+  document.getElementById("importFile").click();
+});
+
+document.getElementById("importFile").addEventListener("change", async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  try {
+    const parsed = JSON.parse(await file.text());
+    const imported = parsed.data || parsed;
+
+    if (!["memories","notes","tasks","chats"].every(
+      key => Array.isArray(imported[key])
+    )) throw new Error("Invalid backup");
+
+    if (!confirm("Replace current data with this backup?")) return;
+
+    db = {
+      ...emptyDB(),
+      ...imported,
+      settings:{voice:true,...(imported.settings || {})}
+    };
+
+    saveDB();
+    refreshAll();
+    renderChat();
+    alert("Backup imported successfully.");
+  } catch {
+    alert("Invalid backup file.");
+  } finally {
+    event.target.value = "";
+  }
+});
+
+/* PHONE SHORTCUTS */
+document.getElementById("openDialer").addEventListener("click", () => {
+  window.location.href = "tel:";
+});
+
+document.getElementById("openSms").addEventListener("click", () => {
+  window.location.href = "sms:";
+});
+
+/* RESET */
+document.getElementById("resetData").addEventListener("click", () => {
+  if (!confirm("Delete all OFFLINE GBT data from this browser?")) return;
+  db = emptyDB();
+  saveDB();
+  refreshAll();
+  renderChat();
+  alert("Local data cleared.");
+});
+
+/* DASHBOARD */
+function updateStats() {
+  document.getElementById("memoryCount").textContent = db.memories.length;
+  document.getElementById("noteCount").textContent = db.notes.length;
+  document.getElementById("taskCount").textContent = db.tasks.length;
+  document.getElementById("chatCount").textContent = db.chats.length;
+}
+
+function refreshAll() {
+  renderMemories();
+  renderNotes();
+  renderTasks();
+  updateStats();
+  updateVoiceButton();
+}
+
+refreshAll();
+renderChat();
+</script>
+</body>
+</html>
